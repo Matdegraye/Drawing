@@ -2,9 +2,7 @@ use minifb::{Key, Window, WindowOptions};
 use rand::rngs::SmallRng;
 use rand::SeedableRng;
 
-use random_pixel::{paint, random_position, Position, HEIGHT, WIDTH};
-
-const PIXEL_REFRESH_FRAMES: usize = 15;
+use random_pixel::{paint, random_position, random_step, stepped, Position, HEIGHT, WIDTH};
 
 fn main() {
     let mut window = match Window::new(
@@ -23,18 +21,13 @@ fn main() {
     #[allow(deprecated)]
     window.limit_update_rate(Some(std::time::Duration::from_micros(16_600)));
 
-    let mut rng = SmallRng::from_entropy();
+    let mut rng = SmallRng::seed_from_u64(rand::random());
     let mut buffer = vec![0u32; WIDTH * HEIGHT];
     let mut position: Position = random_position(&mut rng, WIDTH, HEIGHT);
-    let mut frames_since_refresh: usize = 0;
 
     while window.is_open() && !window.is_key_down(Key::Escape) {
-        if frames_since_refresh >= PIXEL_REFRESH_FRAMES {
-            position = random_position(&mut rng, WIDTH, HEIGHT);
-            frames_since_refresh = 0;
-        }
+        position = stepped(position, random_step(&mut rng), WIDTH, HEIGHT);
         paint(&mut buffer, position, WIDTH);
-        frames_since_refresh += 1;
 
         let _ = window.update_with_buffer(&buffer, WIDTH, HEIGHT);
     }

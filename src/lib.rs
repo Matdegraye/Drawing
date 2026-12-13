@@ -18,6 +18,22 @@ pub fn random_position<R: Rng>(rng: &mut R, width: usize, height: usize) -> Posi
     }
 }
 
+pub fn random_step<R: Rng>(rng: &mut R) -> (isize, isize) {
+    match rng.gen_range(0..4) {
+        0 => (1, 0),
+        1 => (-1, 0),
+        2 => (0, 1),
+        _ => (0, -1),
+    }
+}
+
+pub fn stepped(position: Position, step: (isize, isize), width: usize, height: usize) -> Position {
+    Position {
+        x: (position.x as isize + step.0).rem_euclid(width as isize) as usize,
+        y: (position.y as isize + step.1).rem_euclid(height as isize) as usize,
+    }
+}
+
 pub fn paint(buffer: &mut [u32], position: Position, width: usize) {
     for pixel in buffer.iter_mut() {
         *pixel = BACKGROUND;
@@ -58,5 +74,37 @@ mod tests {
         paint(&mut buffer, pos, WIDTH);
         assert!(buffer.iter().filter(|&&p| p == BACKGROUND).count() == WIDTH * HEIGHT - 1);
         assert_eq!(buffer[pos.y * WIDTH + pos.x], PIXEL_COLOR);
+    }
+
+    #[test]
+    fn step_moves_exactly_one_cell_in_one_cardinal_direction() {
+        let mut rng = rand::rngs::SmallRng::seed_from_u64(3);
+        let mut directions = Vec::new();
+        for _ in 0..1_000 {
+            let (dx, dy) = random_step(&mut rng);
+            assert!(dx.abs() + dy.abs() == 1, "pas invalide ({dx}, {dy})");
+            directions.push((dx, dy));
+        }
+        for direction in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            assert!(directions.contains(&direction), "direction jamais tirée : {direction:?}");
+        }
+    }
+
+    #[test]
+    fn walk_stays_in_bounds_and_wraps_around_edges() {
+        let mut rng = rand::rngs::SmallRng::seed_from_u64(11);
+        let mut pos = random_position(&mut rng, 8, 8);
+        for _ in 0..10_000 {
+            pos = stepped(pos, random_step(&mut rng), 8, 8);
+            assert!(pos.x < 8 && pos.y < 8, "position hors fenêtre : {pos:?}");
+        }
+        assert_eq!(
+            stepped(Position { x: 0, y: 0 }, (-1, -1), 8, 8),
+            Position { x: 7, y: 7 }
+        );
+        assert_eq!(
+            stepped(Position { x: 7, y: 7 }, (1, 1), 8, 8),
+            Position { x: 0, y: 0 }
+        );
     }
 }
