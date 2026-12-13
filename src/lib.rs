@@ -1,9 +1,11 @@
 use rand::Rng;
+use std::io::Cursor;
 
 pub const WIDTH: usize = 800;
 pub const HEIGHT: usize = 600;
 pub const BACKGROUND: u32 = 0x1E_1E_28;
-pub const PIXEL_COLOR: u32 = 0xFF_CC_00;
+
+pub const ICON_PNG: &[u8] = include_bytes!("../assets/clownfish-14x14.png");
 
 pub const JITTER_MAGNITUDE: f64 = 1.0;
 pub const MAX_SPEED: f64 = 2.0;
@@ -51,11 +53,61 @@ pub fn pixel_position(position: (f64, f64)) -> Position {
     }
 }
 
-pub fn paint(buffer: &mut [u32], position: Position, width: usize) {
+pub fn decode_icon(png_bytes: &[u8]) -> Result<(Vec<u32>, usize, usize), String> {
+    let decoder = png::Decoder::new(Cursor::new(png_bytes));
+    let mut reader = decoder.read_info().map_err(|err| err.to_string())?;
+    let mut raw = vec![0u8; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut raw).map_err(|err| err.to_string())?;
+    if info.color_type != png::ColorType::Rgba {
+        return Err(format!("type de couleur non géré : {:?}", info.color_type));
+    }
+    let pixels = raw[..info.buffer_size()]
+        .chunks_exact(4)
+        .map(|rgba| {
+            ((rgba[3] as u32) << 24)
+                | ((rgba[0] as u32) << 16)
+                | ((rgba[1] as u32) << 8)
+                | (rgba[2] as u32)
+        })
+        .collect();
+    Ok((pixels, info.width as usize, info.height as usize))
+}
+
+pub fn blit(
+    buffer: &mut [u32],
+    sprite: &[u32],
+    sprite_width: usize,
+    sprite_height: usize,
+    position: Position,
+) {
     for pixel in buffer.iter_mut() {
         *pixel = BACKGROUND;
     }
-    buffer[position.y * width + position.x] = PIXEL_COLOR;
+    for sy in 0..sprite_height {
+        for sx in 0..sprite_width {
+            let color = sprite[sy * sprite_width + sx];
+            let alpha = (color >> 24) as u32;
+            if alpha == 0 {
+                continue;
+            }
+            let dx = position.x + sx;
+            let dy = position.y + sy;
+            if dx >= WIDTH || dy >= HEIGHT {
+                continue;
+            }
+            let target = &mut buffer[dy * WIDTH + dx];
+            if alpha == 255 {
+                *target = color | 0xFF_00_00_00;
+            } else {
+                let bg = *target;
+                let blend = |fg: u32, bg: u32| (fg * alpha + bg * (255 - alpha)) / 255;
+                let r = blend((color >> 16) & 0xFF, (bg >> 16) & 0xFF);
+                let g = blend((color >> 8) & 0xFF, (bg >> 8) & 0xFF);
+                let b = blend(color & 0xFF, bg & 0xFF);
+                *target = 0xFF_00_00_00 | (r << 16) | (g << 8) | b;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -85,12 +137,31 @@ mod tests {
     }
 
     #[test]
-    fn paint_clears_background_and_sets_the_pixel() {
+    fn icon_decodes_to_expected_dimensions_with_opaque_pixels() {
+        let (sprite, width, height) = decode_icon(ICON_PNG).expect("décodage de l'icône");
+        assert_eq!((width, height), (14, 14));
+        assert_eq!(sprite.len(), 14 * 14);
+        assert!(
+            sprite.iter().any(|&pixel| pixel >> 24 == 255),
+            "l'icône doit contenir des pixels opaques"
+        );
+    }
+
+    #[test]
+    fn blit_clears_background_and_draws_every_visible_sprite_pixel() {
+        let (sprite, icon_width, icon_height) = decode_icon(ICON_PNG).expect("décodage de l'icône");
         let mut buffer = vec![0u32; WIDTH * HEIGHT];
-        let pos = Position { x: 123, y: 45 };
-        paint(&mut buffer, pos, WIDTH);
-        assert!(buffer.iter().filter(|&&p| p == BACKGROUND).count() == WIDTH * HEIGHT - 1);
-        assert_eq!(buffer[pos.y * WIDTH + pos.x], PIXEL_COLOR);
+        blit(&mut buffer, &sprite, icon_width, icon_height, Position { x: 100, y: 50 });
+        let expected = sprite.iter().filter(|&&pixel| pixel >> 24 > 0).count();
+        let drawn = buffer.iter().filter(|&&pixel| pixel != BACKGROUND).count();
+        assert_eq!(drawn, expected);
+        let first_opaque = sprite.iter().position(|&pixel| pixel >> 24 == 255).expect("pixel opaque");
+        let sx = first_opaque % icon_width;
+        let sy = first_opaque / icon_width;
+        assert_eq!(
+            buffer[(50 + sy) * WIDTH + 100 + sx],
+            sprite[first_opaque] | 0xFF_00_00_00
+        );
     }
 
     #[test]
