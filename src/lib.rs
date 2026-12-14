@@ -3,12 +3,14 @@ use std::io::Cursor;
 
 pub const WIDTH: usize = 800;
 pub const HEIGHT: usize = 600;
-pub const BACKGROUND: u32 = 0x1E_1E_28;
+pub const BACKGROUND: u32 = 0xFF_1E_1E_28;
 
 pub const ICON_PNG: &[u8] = include_bytes!("../assets/clownfish-14x14.png");
+pub const ICON_SCALE: usize = 3;
 
 pub const JITTER_MAGNITUDE: f64 = 1.0;
 pub const MAX_SPEED: f64 = 2.0;
+pub const TRAIL_FADE: u32 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Position {
@@ -73,6 +75,47 @@ pub fn decode_icon(png_bytes: &[u8]) -> Result<(Vec<u32>, usize, usize), String>
     Ok((pixels, info.width as usize, info.height as usize))
 }
 
+pub fn scale_sprite(
+    sprite: &[u32],
+    sprite_width: usize,
+    sprite_height: usize,
+    factor: usize,
+) -> (Vec<u32>, usize, usize) {
+    let scaled = (0..sprite_height * factor)
+        .flat_map(|y| {
+            let sy = y / factor;
+            (0..sprite_width * factor)
+                .map(move |x| sprite[sy * sprite_width + x / factor])
+                .collect::<Vec<u32>>()
+        })
+        .collect();
+    (
+        scaled,
+        sprite_width * factor,
+        sprite_height * factor,
+    )
+}
+
+pub fn fade(buffer: &mut [u32], step: u32) {
+    for pixel in buffer.iter_mut() {
+        let current = *pixel;
+        if current == BACKGROUND {
+            continue;
+        }
+        let blend = |fg: i32, bg: i32| {
+            let delta = fg - bg;
+            (bg + (delta * (256 - step as i32)) / 256) as u32
+        };
+        let bg_r = ((BACKGROUND >> 16) & 0xFF) as i32;
+        let bg_g = ((BACKGROUND >> 8) & 0xFF) as i32;
+        let bg_b = (BACKGROUND & 0xFF) as i32;
+        *pixel = 0xFF_00_00_00
+            | (blend(((current >> 16) & 0xFF) as i32, bg_r) << 16)
+            | (blend(((current >> 8) & 0xFF) as i32, bg_g) << 8)
+            | blend((current & 0xFF) as i32, bg_b);
+    }
+}
+
 pub fn blit(
     buffer: &mut [u32],
     sprite: &[u32],
@@ -80,9 +123,6 @@ pub fn blit(
     sprite_height: usize,
     position: Position,
 ) {
-    for pixel in buffer.iter_mut() {
-        *pixel = BACKGROUND;
-    }
     for sy in 0..sprite_height {
         for sx in 0..sprite_width {
             let color = sprite[sy * sprite_width + sx];
@@ -148,13 +188,15 @@ mod tests {
     }
 
     #[test]
-    fn blit_clears_background_and_draws_every_visible_sprite_pixel() {
+    fn blit_draws_every_visible_sprite_pixel_without_touching_the_rest() {
         let (sprite, icon_width, icon_height) = decode_icon(ICON_PNG).expect("décodage de l'icône");
-        let mut buffer = vec![0u32; WIDTH * HEIGHT];
+        let mut buffer = vec![BACKGROUND; WIDTH * HEIGHT];
+        buffer[0] = 0x12_34_56_78;
         blit(&mut buffer, &sprite, icon_width, icon_height, Position { x: 100, y: 50 });
         let expected = sprite.iter().filter(|&&pixel| pixel >> 24 > 0).count();
-        let drawn = buffer.iter().filter(|&&pixel| pixel != BACKGROUND).count();
+        let drawn = (1..buffer.len()).filter(|&i| buffer[i] != BACKGROUND).count();
         assert_eq!(drawn, expected);
+        assert_eq!(buffer[0], 0x12_34_56_78);
         let first_opaque = sprite.iter().position(|&pixel| pixel >> 24 == 255).expect("pixel opaque");
         let sx = first_opaque % icon_width;
         let sy = first_opaque / icon_width;
@@ -162,6 +204,37 @@ mod tests {
             buffer[(50 + sy) * WIDTH + 100 + sx],
             sprite[first_opaque] | 0xFF_00_00_00
         );
+    }
+
+    #[test]
+    fn fade_pulls_pixels_toward_background_and_converges() {
+        let mut buffer = vec![0xFF_00_00_FF; WIDTH * HEIGHT];
+        fade(&mut buffer, TRAIL_FADE);
+        let after_one = buffer[0];
+        assert_ne!(after_one, 0xFF_00_00_FF);
+        assert_ne!(after_one, BACKGROUND);
+        for _ in 0..300 {
+            fade(&mut buffer, TRAIL_FADE);
+        }
+        assert!(buffer.iter().all(|&pixel| pixel == BACKGROUND));
+    }
+
+    #[test]
+    fn scale_sprite_duplicates_pixels_by_the_factor() {
+        let sprite = vec![0xAA_BB_CC_DD, 0x11_22_33_44];
+        let (scaled, width, height) = scale_sprite(&sprite, 1, 2, 2);
+        assert_eq!((width, height), (2, 4));
+        assert_eq!(scaled.len(), 8);
+        assert_eq!(scaled[0], 0xAA_BB_CC_DD);
+        assert_eq!(scaled[3], 0xAA_BB_CC_DD);
+        assert_eq!(scaled[4], 0x11_22_33_44);
+        assert_eq!(scaled[7], 0x11_22_33_44);
+        let (icon, width, height) = {
+            let (sprite, w, h) = decode_icon(ICON_PNG).expect("décodage de l'icône");
+            scale_sprite(&sprite, w, h, ICON_SCALE)
+        };
+        assert_eq!((width, height), (14 * ICON_SCALE, 14 * ICON_SCALE));
+        assert_eq!(icon.len(), width * height);
     }
 
     #[test]
